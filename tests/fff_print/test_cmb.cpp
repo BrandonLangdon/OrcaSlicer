@@ -1,19 +1,21 @@
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
 #include <cfloat>
-#include <map>
+#include <cstddef>
 #include <set>
 #include <string>
-
-#include <boost/filesystem/operations.hpp>
+#include <vector>
 
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Format/CMB.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -25,40 +27,36 @@ using Catch::Matchers::WithinAbs;
 
 namespace {
 
-// Applies a shipped Stratasys preset onto `config`, its `inherits` chain first.
-void apply_stratasys_preset(DynamicPrintConfig &config, const std::string &type, const std::string &name)
+// The config the app slices with when `printer`, `process` and `filaments`, one per head, are selected: the shipped
+// Stratasys presets, loaded over the filament library they inherit from and composed by the preset bundle, so every
+// per-head and per-filament setting is as long as the app makes it.
+DynamicPrintConfig stratasys_config(const std::string &printer, const std::string &process, const std::vector<std::string> &filaments)
 {
-    const std::string path = std::string(PROFILES_DIR) + "/Stratasys/" + type + "/" + name + ".json";
-    REQUIRE(boost::filesystem::exists(path));
-    DynamicPrintConfig                 preset;
-    std::map<std::string, std::string> key_values;
-    ConfigSubstitutionContext          substitutions { ForwardCompatibilitySubstitutionRule::Enable };
-    std::string                        reason;
-    preset.load_from_json(path, substitutions, false, key_values, reason);
-    if (const auto parent = key_values.find("inherits"); parent != key_values.end() && !parent->second.empty())
-        apply_stratasys_preset(config, type, parent->second);
-    config.apply(preset, true);
+    PresetBundle library;
+    library.load_vendor_configs_from_json(PROFILES_DIR, PresetBundle::ORCA_FILAMENT_LIBRARY, PresetBundle::LoadSystem,
+                                          ForwardCompatibilitySubstitutionRule::EnableSilent, nullptr, /*allow_cache=*/false);
+    PresetBundle bundle;
+    bundle.load_vendor_configs_from_json(PROFILES_DIR, "Stratasys", PresetBundle::LoadSystem, ForwardCompatibilitySubstitutionRule::EnableSilent,
+                                         &library, /*allow_cache=*/false);
+    REQUIRE(bundle.printers.select_preset_by_name(printer, true));
+    REQUIRE(bundle.prints.select_preset_by_name(process, true));
+    bundle.set_num_filaments(unsigned(filaments.size()));
+    REQUIRE(bundle.filament_presets.size() == filaments.size());
+    for (size_t i = 0; i < filaments.size(); ++i) {
+        REQUIRE(bundle.filaments.find_preset(filaments[i]) != nullptr);
+        bundle.set_filament_preset(i, filaments[i]);
+    }
+    DynamicPrintConfig config = bundle.full_config();
+    // The purge tower is left out: these jobs check the part and its support, and a cube needs no purge.
+    config.set_deserialize_strict({ { "enable_prime_tower", "0" } });
+    return config;
 }
 
 // The F170 with T14 tips, as shipped, with ABS on head 1 and QSR on head 2.
 DynamicPrintConfig f170_config()
 {
-    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-    apply_stratasys_preset(config, "machine", "Stratasys F170 T14 model T14 support");
-    apply_stratasys_preset(config, "process", "0.254mm Standard @Stratasys F170 T14-T14");
-    Test::size_flush_to_nozzles(config);
-    config.set_deserialize_strict({
-        { "filament_diameter", "1.78,1.78" },
-        { "filament_notes", "\"CMB_MATERIAL=ABS\";\"CMB_MATERIAL=QSR\"" },
-        { "filament_is_support", "0,1" },
-        { "filament_soluble", "0,1" },
-        { "filament_shrink", "99.41%,100%" },
-        { "filament_shrinkage_compensation_z", "99.51%,100%" },
-        // The purge tower is left out: it needs complete material presets on both heads, which the app has and this
-        // config does not.
-        { "enable_prime_tower", "0" },
-    });
-    return config;
+    return stratasys_config("Stratasys F170 T14 model T14 support", "0.254mm Standard @Stratasys F170 T14-T14",
+                            { "Stratasys ABS @F170", "Stratasys QSR Support @F170" });
 }
 
 } // namespace
@@ -117,28 +115,15 @@ TEST_CASE("A cube sliced for the F170 exports as a CMB job laid out like GrabCAD
 
 TEST_CASE("A cube sliced with each F170 and F370 process exports as a CMB job at its slice height", "[CMB]")
 {
-    const auto [printer, process, machine, layer_height] = GENERATE(table<const char *, const char *, const char *, double>({
-        { "Stratasys F170 T14 model T14 support", "0.178mm Standard @Stratasys F170 T14-T14", "dorado1", 0.1778 },
-        { "Stratasys F170 T14 model T14 support", "0.330mm Standard @Stratasys F170 T14-T14", "dorado1", 0.3302 },
-        { "Stratasys F370 T14 model T14 support", "0.178mm Standard @Stratasys F370 T14-T14", "dorado3", 0.1778 },
-        { "Stratasys F370 T14 model T14 support", "0.254mm Standard @Stratasys F370 T14-T14", "dorado3", 0.254 },
-        { "Stratasys F370 T14 model T14 support", "0.330mm Standard @Stratasys F370 T14-T14", "dorado3", 0.3302 },
+    const auto [series, printer, process, machine, layer_height] = GENERATE(table<const char *, const char *, const char *, const char *, double>({
+        { "F170", "Stratasys F170 T14 model T14 support", "0.178mm Standard @Stratasys F170 T14-T14", "dorado1", 0.1778 },
+        { "F170", "Stratasys F170 T14 model T14 support", "0.330mm Standard @Stratasys F170 T14-T14", "dorado1", 0.3302 },
+        { "F370", "Stratasys F370 T14 model T14 support", "0.178mm Standard @Stratasys F370 T14-T14", "dorado3", 0.1778 },
+        { "F370", "Stratasys F370 T14 model T14 support", "0.254mm Standard @Stratasys F370 T14-T14", "dorado3", 0.254 },
+        { "F370", "Stratasys F370 T14 model T14 support", "0.330mm Standard @Stratasys F370 T14-T14", "dorado3", 0.3302 },
     }));
     CAPTURE(process);
-    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-    apply_stratasys_preset(config, "machine", printer);
-    apply_stratasys_preset(config, "process", process);
-    Test::size_flush_to_nozzles(config);
-    config.set_deserialize_strict({
-        { "filament_diameter", "1.78,1.78" },
-        { "filament_notes", "\"CMB_MATERIAL=ABS\";\"CMB_MATERIAL=QSR\"" },
-        { "filament_is_support", "0,1" },
-        { "filament_soluble", "0,1" },
-        { "filament_shrink", "99.41%,100%" },
-        { "filament_shrinkage_compensation_z", "99.51%,100%" },
-        // The purge tower needs complete material presets on both heads, as in the F170 test above.
-        { "enable_prime_tower", "0" },
-    });
+    const DynamicPrintConfig config = stratasys_config(printer, process, { std::string("Stratasys ABS @") + series, std::string("Stratasys QSR Support @") + series });
     // A 20 mm cube near the middle of both printers' trays: the F170's 254 x 254 mm and the F370's 355 x 254 mm.
     TriangleMesh cube(its_make_cube(20., 20., 20.));
     cube.translate(117.f, 117.f, 0.f);
