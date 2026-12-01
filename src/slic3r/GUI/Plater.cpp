@@ -20546,12 +20546,18 @@ static bool is_solid_fixture(const ModelObject &mo)
                                             wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_bool("solid_fixture");
 }
 
-// Orca: the sliced print object of `mo`, or none when its slices are not up to date.
-static const PrintObject *sliced_print_object(const Print &print, const ModelObject &mo)
+// Orca: the sliced print object of `mo`, or none when its slices are not up to date. Each plate slices into a print
+// of its own, so the object is looked for in every plate's print.
+static const PrintObject *sliced_print_object(PartPlateList &plates, const ModelObject &mo)
 {
-    for (const PrintObject *po : print.objects())
-        if (po->model_object()->id() == mo.id())
-            return po->is_step_done(posSlice) && ! po->layers().empty() ? po : nullptr;
+    for (int i = 0; i < plates.get_plate_count(); ++i) {
+        PrintBase *print = nullptr;
+        plates.get_plate(i)->get_print(&print, nullptr, nullptr);
+        if (const auto *fff_print = dynamic_cast<const Print *>(print))
+            for (const PrintObject *po : fff_print->objects())
+                if (po->model_object()->id() == mo.id() && po->is_step_done(posSlice) && ! po->layers().empty())
+                    return po;
+    }
     return nullptr;
 }
 
@@ -20586,7 +20592,7 @@ void Plater::export_stl(bool extended, bool selection_only, bool multi_stls, Fil
         for (size_t idx = 0; idx < p->model.objects.size(); ++ idx) {
             const ModelObject &mo = *p->model.objects[idx];
             if ((! selection_only || selected.count(int(idx)) > 0) && is_solid_fixture(mo) &&
-                sliced_print_object(p->fff_print, mo) == nullptr) {
+                sliced_print_object(p->partplate_list, mo) == nullptr) {
                 // TRN %1% is an object's name.
                 show_error(this, format_wxstr(_L("Slice the plate before exporting the solid fixture \"%1%\", so that it exports as it prints."),
                                               mo.name));
@@ -20764,7 +20770,7 @@ void Plater::export_stl(bool extended, bool selection_only, bool multi_stls, Fil
     // Orca: a solid fixture exports its sliced shape, not its block less the part.
     if (p->printer_technology == ptFFF)
         mesh_to_export = [this, mesh_of_model = mesh_to_export](const ModelObject &mo, int instance_id) {
-            const PrintObject *po = is_solid_fixture(mo) ? sliced_print_object(p->fff_print, mo) : nullptr;
+            const PrintObject *po = is_solid_fixture(mo) ? sliced_print_object(p->partplate_list, mo) : nullptr;
             return po != nullptr ? solid_fixture_mesh(*po, mo, instance_id) : mesh_of_model(mo, instance_id);
         };
 
