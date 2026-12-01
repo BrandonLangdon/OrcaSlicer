@@ -157,15 +157,14 @@ jobs:
     name: Build Windows ${{ matrix.arch }}
     strategy:
       fail-fast: false
-      # SELF_HOSTED skips arm64 (the self-hosted Windows server is x64-only).
-      # So does a pull request; build_optional.yml builds arm64 on the
-      # build-windows-arm64 label or a change outside the sources.
+      # This fork builds x64 only: the Windows arm64 dependency build fails on the hosted runner,
+      # and the alpha installers are x64.
       matrix:
         include: ${{ fromJSON(vars.SELF_HOSTED
           && '[{"arch":"x64","os":"orca-win-server","compiler":"clang"}]'
           || (github.event_name == 'pull_request'
             && '[{"arch":"x64","os":"windows-latest","compiler":"clang"}]'
-            || '[{"arch":"x64","os":"windows-latest","compiler":"clang"},{"arch":"arm64","os":"windows-11-vs2026-arm","compiler":"clang"}]')) }}
+            || '[{"arch":"x64","os":"windows-latest","compiler":"clang"}]')) }}
     needs: check_build_script
     # id-token lets release builds sign through Google Cloud Workload Identity Federation (see
     # "Configure code signing" in build_orca.yml); the rest is what the build already used.
@@ -239,7 +238,7 @@ jobs:
   unit_tests_windows_arm64:
     name: Windows arm64
     needs: build_windows
-    if: ${{ !cancelled() && needs.build_windows.result == 'success' && !vars.SELF_HOSTED && github.event_name != 'pull_request' }}
+    if: false # no arm64 build in this fork, see build_windows
     uses: ./.github/workflows/unit_tests.yml
     with:
       os: windows-11-vs2026-arm
