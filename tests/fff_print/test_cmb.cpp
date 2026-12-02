@@ -46,7 +46,8 @@ DynamicPrintConfig stratasys_config(const std::string &printer, const std::strin
         REQUIRE(bundle.filaments.find_preset(filaments[i]) != nullptr);
         bundle.set_filament_preset(i, filaments[i]);
     }
-    DynamicPrintConfig config = bundle.full_config();
+    // As the app slices: without applying the extruders, which Print::apply does, so each filament keeps its own index.
+    DynamicPrintConfig config = bundle.full_config(/*apply_extruder=*/false);
     // The purge tower is left out: these jobs check the part and its support, and a cube needs no purge.
     config.set_deserialize_strict({ { "enable_prime_tower", "0" } });
     return config;
