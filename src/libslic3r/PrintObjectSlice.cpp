@@ -284,9 +284,11 @@ static std::vector<VolumeSlices> slice_volumes_inner(
 // Out of all of it is cut the pocket: on each layer, everything the part covers at or below the layer's height plus
 // the clearance, grown by the clearance, so the part lifts straight out. The mounting holes run through. The shape
 // is cut from every printed part whatever the volumes' order, and the negative volumes are left empty so that the
-// regions do not subtract them again. Without a negative volume the block is printed whole. Returns the tabs made.
+// regions do not subtract them again. Without a negative volume the block is printed whole. The slices are turned
+// `rotation` radians about Z from the object's own axes, along which the block was sized and the grid is laid.
+// Returns the tabs made.
 static size_t shape_solid_fixture(std::vector<VolumeSlices> &volume_slices, const ModelVolumePtrs &model_volumes,
-                                const std::vector<float> &zs, const PrintObjectConfig &config,
+                                const std::vector<float> &zs, const PrintObjectConfig &config, double rotation,
                                 const std::function<void()> &throw_on_cancel_callback)
 {
     const double clearance = config.solid_fixture_clearance.value;
@@ -347,10 +349,18 @@ static size_t shape_solid_fixture(std::vector<VolumeSlices> &volume_slices, cons
     const auto [pitch_x, pitch_y, diameter] = fixture_mount_grid(config.solid_fixture_mount_pattern.value, config.solid_fixture_mount_pitch_x.value,
                                                                  config.solid_fixture_mount_pitch_y.value, config.solid_fixture_mount_hole.value);
     if (pitch_x > 0. && pitch_y > 0. && diameter > 0. && ! block.empty()) {
+        // The grid is laid in the object's axes: the block, the wall and the part's outline are turned back into them,
+        // and the holes and the tabs turned out again.
+        ExPolygons local_block = block;
+        Polygons   local_wall = wall, local_outline = outline;
+        for (ExPolygon &e : local_block)
+            e.rotate(-rotation);
+        polygons_rotate(local_wall, -rotation);
+        polygons_rotate(local_outline, -rotation);
         // The pad around a tab's hole leaves room for a bolt head or a washer.
         const double      radius = 0.5 * diameter, pad = radius + 4.;
-        const BoundingBox box    = get_extents(block);
-        const Point       middle = get_extents(outline).center();
+        const BoundingBox box    = get_extents(local_block);
+        const Point       middle = get_extents(local_outline).center();
         const double      step_x = scaled<double>(pitch_x), step_y = scaled<double>(pitch_y);
         auto circle = [](const Point &c, double r) {
             Polygon p;
@@ -369,7 +379,7 @@ static size_t shape_solid_fixture(std::vector<VolumeSlices> &volume_slices, cons
             for (double x = first_x; x <= box.max.x(); x += step_x) {
                 const Point    c(coord_t(std::lround(x)), coord_t(std::lround(y)));
                 const Polygons clear = expand(circle(c, radius), scaled<float>(FixtureHoleRoom));
-                if (! diff(clear, block).empty() || ! intersection(clear, wall).empty())
+                if (! diff(clear, local_block).empty() || ! intersection(clear, local_wall).empty())
                     continue;
                 holes.emplace_back(circle(c, radius));
                 const Vec2d d        = (c - middle).cast<double>();
@@ -382,14 +392,17 @@ static size_t shape_solid_fixture(std::vector<VolumeSlices> &volume_slices, cons
                 ++ tabs;
                 // A pad round the hole and a bar of its width back to the part.
                 base.emplace_back(circle(*c, pad));
+                base.back().rotate(rotation);
                 const Vec2d along = (middle - *c).cast<double>().normalized(), across(-along.y(), along.x());
                 const Vec2d from = c->cast<double>(), to = middle.cast<double>();
                 const double w = scaled<double>(pad);
                 Polygon bar({ (from + across * w).cast<coord_t>(), (to + across * w).cast<coord_t>(),
                               (to - across * w).cast<coord_t>(), (from - across * w).cast<coord_t>() });
                 bar.make_counter_clockwise();
+                bar.rotate(rotation);
                 base.emplace_back(std::move(bar));
             }
+        polygons_rotate(holes, rotation);
     }
     base = union_(base);
 
@@ -1511,7 +1524,8 @@ void PrintObject::slice_volumes()
                     it != objSliceByVolume.end())
                     it->slices = painted_modifier_segmentation(*this, *model_volume, it->slices, throw_on_cancel_callback);
         if (this->config().solid_fixture &&
-            shape_solid_fixture(objSliceByVolume, this->model_object()->volumes, slice_zs, this->config(), throw_on_cancel_callback) < 2 &&
+            shape_solid_fixture(objSliceByVolume, this->model_object()->volumes, slice_zs, this->config(),
+                                std::atan2(this->trafo_sliced()(1, 0), this->trafo_sliced()(0, 0)), throw_on_cancel_callback) < 2 &&
             this->config().solid_fixture_mount_pattern != FixtureMountPattern::None)
             // TRN %1% is an object's name.
             this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,

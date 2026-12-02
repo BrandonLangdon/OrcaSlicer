@@ -15,6 +15,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Point.hpp"
@@ -32,9 +33,10 @@ namespace {
 
 // A solid fixture made of a `block` x `block` x 20 mm block, or `block` x `block_y` mm, and the part `pieces` make up,
 // sliced at 0.2 mm with a 0.2 mm clearance and the settings `items` add. The part is created before or after the block,
-// which sets the volumes' order.
+// which sets the volumes' order. The object is turned `rotation_z` degrees on the bed.
 Print &fixture(Print &print, Model &model, double block, std::vector<TriangleMesh> pieces,
-               std::initializer_list<ConfigBase::SetDeserializeItem> items, bool part_first = false, double block_y = 0.)
+               std::initializer_list<ConfigBase::SetDeserializeItem> items, bool part_first = false, double block_y = 0.,
+               double rotation_z = 0.)
 {
     ModelObject *object = model.add_object();
     object->name        = "fixture.stl";
@@ -47,7 +49,7 @@ Print &fixture(Print &print, Model &model, double block, std::vector<TriangleMes
     object->add_volume(make_cube(block, block_y > 0. ? block_y : block, 20.), ModelVolumeType::MODEL_PART, false);
     if (! part_first)
         add_part();
-    object->add_instance();
+    object->add_instance()->set_rotation(Vec3d(0., 0., Geometry::deg2rad(rotation_z)));
     object->ensure_on_bed();
 
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
@@ -203,6 +205,24 @@ TEST_CASE("A solid fixture's base reaches out in tabs to a mounting hole in each
     CHECK(holes_at(print, 1.) == 4);
     // Above the base only the wall is printed, round the pocket: no mounting holes there.
     CHECK(holes_at(print, 8.) == 1);
+}
+
+TEST_CASE("A solid fixture turned on the bed keeps a mounting hole in each quadrant", "[SolidFixture]")
+{
+    // The block is sized in the object's own axes, so the grid has to turn with it.
+    const double rotation = GENERATE(30., 54.55, 90.);
+    CAPTURE(rotation);
+    const double clearance = 0.2, wall = 2., margin = 5.;
+    const Vec2d  half = fixture_block_half_size(Vec2d(5., 5.), clearance + wall, margin, fixture_mount_grid(FixtureMountPattern::BreadboardM6, 0., 0., 0.));
+    Print print;
+    Model model;
+    fixture(print, model, 2. * half.x(), { cube_at(10., 10., 10., half.x() - 5., half.y() - 5., 5.) },
+            { { "solid_fixture_base_thickness", 2 }, { "solid_fixture_margin", margin }, { "solid_fixture_wall_thickness", wall },
+              { "solid_fixture_wall_height", 5 }, { "solid_fixture_mount_pattern", "breadboard_m6" } },
+            false, 2. * half.y(), rotation);
+
+    REQUIRE(layer_at(print, 1.).lslices.size() == 1);
+    CHECK(holes_at(print, 1.) == 4);
 }
 
 TEST_CASE("A solid fixture has no mounting holes unless a pattern is chosen", "[SolidFixture]")
